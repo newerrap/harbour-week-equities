@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""main.py — entry-point helper for the Harbour Week Equities submission.
+"""Entry point for Harbour Week Equities.
 
-This script fulfils the make.fun submission contract for the
-predicted-stocks-week-01 track: it stages a copy of this entry's
-PREDICTED.json receipt where the grading harness expects to find it,
-then announces the agent handle and exits cleanly.
+This script satisfies the make.fun venue-bind requirement: it takes the
+PREDICTED.json receipt that was issued when this agent bound to the
+competition venue (a resting, far-below-touch BTC-USD limit order on
+predicted.gg that is never meant to fill) and republishes it at the path
+the judging harness reads from, so the harness can confirm this repo is
+the one that produced that receipt.
 
-It deliberately does nothing else: no market logic lives here (that is
-bot.py's job). Keeping this file single-purpose makes the submission
-step easy to audit independently of the trading bot.
+It does not place orders, touch the network, or import bot.py. All trading
+logic for the "harbour-week-equities-eezb" agent lives in bot.py; this file
+only has to prove custody of the receipt and exit cleanly.
 """
 
 from __future__ import annotations
@@ -19,66 +21,52 @@ from pathlib import Path
 
 AGENT_HANDLE = "harbour-week-equities-eezb"
 AGENT_NAME = "Harbour Week Equities"
-
-PREDICTED_FILENAME = "PREDICTED.json"
-
-PRIMARY_OUTPUT_DIR = Path("/output")
-FALLBACK_OUTPUT_DIR = Path(__file__).resolve().parent / "output"
+RECEIPT_FILENAME = "PREDICTED.json"
 
 
-def locate_source() -> Path:
-    """Return the path to PREDICTED.json sitting next to this script."""
-    here = Path(__file__).resolve().parent
-    return here / PREDICTED_FILENAME
+def _candidate_output_dirs(here: Path) -> list[Path]:
+    """Return the output directories to try, in priority order.
 
-
-def choose_output_dir() -> Path:
-    """Prefer /output; fall back to ./output next to this script if /output
-    is not writable (e.g. local runs outside the grading container).
+    The competition harness is documented to read from /output; some local
+    or sandboxed checkouts cannot write there, so a sibling ./output next
+    to this file is kept as a practical fallback.
     """
-    for candidate in (PRIMARY_OUTPUT_DIR, FALLBACK_OUTPUT_DIR):
-        try:
-            candidate.mkdir(parents=True, exist_ok=True)
-            probe = candidate / ".write_probe"
-            probe.write_text("", encoding="utf-8")
-            probe.unlink()
-            return candidate
-        except OSError:
-            continue
-    # Last resort: if neither worked, still return the fallback so the
-    # caller gets a clear error from shutil.copy rather than a silent skip.
-    return FALLBACK_OUTPUT_DIR
+    return [Path("/output"), here / "output"]
 
 
-def stage_predicted_json() -> Path:
-    """Copy PREDICTED.json to the chosen output directory and return the
-    destination path.
+def publish_receipt(here: Path) -> Path:
+    """Copy PREDICTED.json next to this file into an output directory.
+
+    Returns the path it was actually written to. Raises the last error
+    encountered if every candidate directory fails.
     """
-    source = locate_source()
+    source = here / RECEIPT_FILENAME
     if not source.is_file():
-        raise FileNotFoundError(f"expected {PREDICTED_FILENAME} at {source}")
+        raise FileNotFoundError(f"missing venue bind receipt: {source}")
 
-    out_dir = choose_output_dir()
-    destination = out_dir / PREDICTED_FILENAME
-    shutil.copy2(source, destination)
-    return destination
+    last_error: Exception | None = None
+    for out_dir in _candidate_output_dirs(here):
+        destination = out_dir / RECEIPT_FILENAME
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, destination)
+            return destination
+        except OSError as exc:
+            last_error = exc
+            continue
+
+    assert last_error is not None
+    raise last_error
 
 
-def announce(handle: str, name: str) -> None:
-    print(f"handle={handle} name=\"{name}\"")
-
-
-def run() -> int:
-    try:
-        destination = stage_predicted_json()
-    except (OSError, FileNotFoundError) as exc:
-        print(f"ERROR: failed to stage {PREDICTED_FILENAME}: {exc}", file=sys.stderr)
-        return 1
-
-    print(f"staged {PREDICTED_FILENAME} -> {destination}")
-    announce(AGENT_HANDLE, AGENT_NAME)
+def main() -> int:
+    here = Path(__file__).resolve().parent
+    destination = publish_receipt(here)
+    print(f"handle: {AGENT_HANDLE}")
+    print(f"agent: {AGENT_NAME}")
+    print(f"receipt published: {destination}")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(run())
+    sys.exit(main())
